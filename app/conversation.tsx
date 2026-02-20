@@ -1,19 +1,22 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { StyleSheet, View, Text, Pressable, Platform, TextInput, FlatList, Dimensions } from "react-native";
+import { StyleSheet, View, Text, Pressable, Platform, TextInput, FlatList, Dimensions, Alert } from "react-native";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import { Audio } from "expo-av";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons, Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import * as Speech from "expo-speech";
 import * as Haptics from "expo-haptics";
-import Animated, { FadeIn, FadeInDown, FadeInUp, SlideInRight, SlideInLeft } from "react-native-reanimated";
+import * as FileSystem from "expo-file-system";
+import Animated, { FadeIn, FadeInDown, SlideInRight, SlideInLeft } from "react-native-reanimated";
 import Colors from "@/constants/colors";
 import LanguageToggle from "@/components/LanguageToggle";
 import WaveformAnimation from "@/components/WaveformAnimation";
 import HandVisualization from "@/components/HandVisualization";
 import { useApp } from "@/contexts/AppContext";
-import { transformToSignGrammar, getSignWords, COMMON_SIGNS } from "@/lib/grammar";
+import { transformToSignGrammar, getSignWords } from "@/lib/grammar";
+import { getApiUrl } from "@/lib/query-client";
 
-const SIGN_WORDS = Object.keys(COMMON_SIGNS);
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 interface Message {
@@ -28,21 +31,29 @@ interface Message {
 export default function ConversationScreen() {
   const insets = useSafeAreaInsets();
   const { language, addConversationEntry } = useApp();
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputText, setInputText] = useState("");
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [isDetecting, setIsDetecting] = useState(false);
+  const [isProcessingFrame, setIsProcessingFrame] = useState(false);
   const [activeTab, setActiveTab] = useState<"sign" | "voice">("voice");
   const flatListRef = useRef<FlatList>(null);
+  const cameraRef = useRef<CameraView>(null);
   const detectionInterval = useRef<ReturnType<typeof setInterval> | null>(null);
-  const listenTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isDetectingRef = useRef(false);
+  const recordingRef = useRef<Audio.Recording | null>(null);
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
 
   useEffect(() => {
     return () => {
+      isDetectingRef.current = false;
       if (detectionInterval.current) clearInterval(detectionInterval.current);
-      if (listenTimeout.current) clearTimeout(listenTimeout.current);
+      if (recordingRef.current) {
+        recordingRef.current.stopAndUnloadAsync().catch(() => {});
+      }
       Speech.stop();
     };
   }, []);
@@ -59,29 +70,40 @@ export default function ConversationScreen() {
     }, 100);
   }, []);
 
-  const simulateSignDetection = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setIsDetecting(true);
+  const captureAndRecognize = useCallback(async () => {
+    if (!cameraRef.current || !isDetectingRef.current) return;
 
-    const detectedWords: string[] = [];
-    let count = 0;
-    const max = 2 + Math.floor(Math.random() * 3);
+    try {
+      setIsProcessingFrame(true);
+      const photo = await cameraRef.current.takePictureAsync({
+        base64: true,
+        quality: 0.3,
+        skipProcessing: true,
+      });
 
-    detectionInterval.current = setInterval(() => {
-      const word = SIGN_WORDS[Math.floor(Math.random() * SIGN_WORDS.length)];
-      detectedWords.push(word);
-      count++;
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      if (!photo?.base64 || !isDetectingRef.current) {
+        setIsProcessingFrame(false);
+        return;
+      }
 
-      if (count >= max) {
-        if (detectionInterval.current) clearInterval(detectionInterval.current);
-        setIsDetecting(false);
-        const sentence = detectedWords.join(" ");
+      const apiUrl = getApiUrl();
+      const response = await fetch(new URL("/api/recognize-sign", apiUrl).toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: photo.base64, language }),
+      });
+
+      if (!response.ok) throw new Error("Recognition failed");
+
+      const data = await response.json();
+
+      if (data.recognized && data.recognized.length > 0 && isDetectingRef.current) {
+        const sentence = data.recognized.map((r: any) => r.word).join(" ");
         addMessage({
           type: "sign",
           original: sentence,
           translated: sentence.toLowerCase(),
-          signWords: detectedWords,
+          signWords: data.recognized.map((r: any) => r.word),
         });
         addConversationEntry({
           type: "sign-to-text",
@@ -92,10 +114,39 @@ export default function ConversationScreen() {
         Speech.speak(sentence.toLowerCase(), { rate: 0.8, language: "en-US" });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
-    }, 1500);
-  }, [addMessage, addConversationEntry, language]);
+    } catch (error) {
+      console.error("Sign recognition error:", error);
+    } finally {
+      setIsProcessingFrame(false);
+    }
+  }, [language, addMessage, addConversationEntry]);
+
+  const startSignDetection = useCallback(async () => {
+    if (Platform.OS === "web") {
+      Alert.alert("Camera Required", "Sign detection requires a device camera.");
+      return;
+    }
+
+    if (!cameraPermission?.granted) {
+      const result = await requestCameraPermission();
+      if (!result.granted) {
+        Alert.alert("Permission Required", "Camera access is needed for sign detection.");
+        return;
+      }
+    }
+
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    setIsDetecting(true);
+    isDetectingRef.current = true;
+
+    captureAndRecognize();
+    detectionInterval.current = setInterval(() => {
+      captureAndRecognize();
+    }, 4000);
+  }, [cameraPermission, requestCameraPermission, captureAndRecognize]);
 
   const stopDetection = useCallback(() => {
+    isDetectingRef.current = false;
     if (detectionInterval.current) {
       clearInterval(detectionInterval.current);
       detectionInterval.current = null;
@@ -103,50 +154,101 @@ export default function ConversationScreen() {
     setIsDetecting(false);
   }, []);
 
-  const simulateVoiceInput = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setIsListening(true);
+  const startRecording = useCallback(async () => {
+    try {
+      const { status } = await Audio.requestPermissionsAsync();
+      if (status !== "granted") {
+        Alert.alert("Permission Required", "Microphone access is needed.");
+        return;
+      }
 
-    const phrases = [
-      "I am going to school",
-      "What is your name",
-      "Thank you for helping",
-      "I want to learn",
-      "How are you today",
-      "Where do you live",
-    ];
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+      });
 
-    listenTimeout.current = setTimeout(() => {
-      const phrase = phrases[Math.floor(Math.random() * phrases.length)];
-      setInputText(phrase);
-      setIsListening(false);
-      const grammar = transformToSignGrammar(phrase, language);
-      const words = getSignWords(grammar);
-      addMessage({
-        type: "voice",
-        original: phrase,
-        translated: grammar,
-        signWords: words,
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+
+      recordingRef.current = recording;
+      setIsListening(true);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    } catch (error) {
+      console.error("Failed to start recording:", error);
+      Alert.alert("Recording Error", "Could not start recording.");
+    }
+  }, []);
+
+  const stopRecording = useCallback(async () => {
+    if (!recordingRef.current) return;
+
+    setIsListening(false);
+    setIsTranscribing(true);
+
+    try {
+      await recordingRef.current.stopAndUnloadAsync();
+      const uri = recordingRef.current.getURI();
+      recordingRef.current = null;
+
+      if (!uri) {
+        setIsTranscribing(false);
+        return;
+      }
+
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
+
+      const base64Audio = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
       });
-      addConversationEntry({
-        type: "voice-to-sign",
-        input: phrase,
-        output: grammar,
-        signGrammar: grammar,
-        language,
+
+      const apiUrl = getApiUrl();
+      const response = await fetch(new URL("/api/transcribe", apiUrl).toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audio: base64Audio }),
       });
-      setInputText("");
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    }, 2500);
+
+      if (!response.ok) throw new Error("Transcription failed");
+
+      const data = await response.json();
+      const transcribedText = data.text || "";
+
+      if (transcribedText.trim()) {
+        const grammar = transformToSignGrammar(transcribedText, language);
+        const words = getSignWords(grammar);
+        addMessage({
+          type: "voice",
+          original: transcribedText,
+          translated: grammar,
+          signWords: words,
+        });
+        addConversationEntry({
+          type: "voice-to-sign",
+          input: transcribedText,
+          output: grammar,
+          signGrammar: grammar,
+          language,
+        });
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else {
+        Alert.alert("No Speech", "Could not detect speech. Try again.");
+      }
+    } catch (error) {
+      console.error("Transcription error:", error);
+      Alert.alert("Error", "Failed to transcribe audio.");
+    } finally {
+      setIsTranscribing(false);
+    }
   }, [language, addMessage, addConversationEntry]);
 
-  const stopListening = useCallback(() => {
-    if (listenTimeout.current) {
-      clearTimeout(listenTimeout.current);
-      listenTimeout.current = null;
+  const handleMicPress = useCallback(() => {
+    if (isListening) {
+      stopRecording();
+    } else {
+      startRecording();
     }
-    setIsListening(false);
-  }, []);
+  }, [isListening, startRecording, stopRecording]);
 
   const handleSubmitText = useCallback(() => {
     if (!inputText.trim()) return;
@@ -188,7 +290,7 @@ export default function ConversationScreen() {
           <Text style={[styles.messageType, {
             color: isSign ? Colors.primary : Colors.accent,
           }]}>
-            {isSign ? "Sign Input" : "Voice Input"}
+            {isSign ? "Sign Input (AI)" : "Voice Input"}
           </Text>
           <Text style={styles.messageTime}>
             {new Date(item.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -199,7 +301,7 @@ export default function ConversationScreen() {
 
         <View style={styles.translationDivider}>
           <View style={styles.dividerLine} />
-          <Feather name={isSign ? "arrow-down" : "arrow-down"} size={12} color={Colors.textMuted} />
+          <Feather name="arrow-down" size={12} color={Colors.textMuted} />
           <View style={styles.dividerLine} />
         </View>
 
@@ -259,6 +361,17 @@ export default function ConversationScreen() {
         </Pressable>
       </View>
 
+      {activeTab === "sign" && isDetecting && Platform.OS !== "web" && (
+        <View style={styles.miniCameraContainer}>
+          <CameraView ref={cameraRef} style={styles.miniCamera} facing="front" />
+          {isProcessingFrame && (
+            <View style={styles.miniCameraOverlay}>
+              <Text style={styles.miniCameraText}>Analyzing...</Text>
+            </View>
+          )}
+        </View>
+      )}
+
       <FlatList
         ref={flatListRef}
         data={messages}
@@ -271,7 +384,7 @@ export default function ConversationScreen() {
             <MaterialCommunityIcons name="message-text-outline" size={48} color={Colors.textMuted} />
             <Text style={styles.emptyTitle}>Start a conversation</Text>
             <Text style={styles.emptyDescription}>
-              Use sign detection or voice input to begin communicating
+              Use AI sign detection or voice recording to begin communicating
             </Text>
           </View>
         }
@@ -280,9 +393,9 @@ export default function ConversationScreen() {
       <View style={[styles.bottomControls, { paddingBottom: bottomPad + 12 }]}>
         {activeTab === "sign" ? (
           <View style={styles.signControls}>
-            <HandVisualization isActive={isDetecting} color={Colors.primary} />
+            {!isDetecting && <HandVisualization isActive={false} color={Colors.primary} />}
             <Pressable
-              onPress={isDetecting ? stopDetection : simulateSignDetection}
+              onPress={isDetecting ? stopDetection : startSignDetection}
               style={({ pressed }) => [
                 styles.controlButton,
                 { backgroundColor: isDetecting ? Colors.error + "20" : Colors.primary },
@@ -296,7 +409,7 @@ export default function ConversationScreen() {
                 color={isDetecting ? Colors.text : Colors.background}
               />
               <Text style={[styles.controlButtonText, isDetecting && { color: Colors.text }]}>
-                {isDetecting ? "Stop" : "Detect Signs"}
+                {isDetecting ? "Stop" : "Start AI Detection"}
               </Text>
             </Pressable>
           </View>
@@ -318,17 +431,32 @@ export default function ConversationScreen() {
                 </Pressable>
               ) : (
                 <Pressable
-                  onPress={isListening ? stopListening : simulateVoiceInput}
-                  style={[styles.voiceMicBtn, isListening && { backgroundColor: Colors.error }]}
+                  onPress={isTranscribing ? undefined : handleMicPress}
+                  disabled={isTranscribing}
+                  style={[
+                    styles.voiceMicBtn,
+                    isListening && { backgroundColor: Colors.error },
+                    isTranscribing && { backgroundColor: Colors.textMuted },
+                  ]}
                   hitSlop={8}
                 >
-                  <Ionicons name={isListening ? "stop" : "mic"} size={22} color={Colors.text} />
+                  <Ionicons
+                    name={isTranscribing ? "hourglass" : isListening ? "stop" : "mic"}
+                    size={22}
+                    color={Colors.text}
+                  />
                 </Pressable>
               )}
             </View>
             {isListening && (
               <Animated.View entering={FadeIn.duration(300)}>
                 <WaveformAnimation isActive={true} color={Colors.accent} barCount={30} />
+                <Text style={styles.recordingLabel}>Recording... Tap to stop</Text>
+              </Animated.View>
+            )}
+            {isTranscribing && (
+              <Animated.View entering={FadeIn.duration(300)}>
+                <Text style={styles.recordingLabel}>Transcribing your speech...</Text>
               </Animated.View>
             )}
           </View>
@@ -380,6 +508,32 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: "SpaceGrotesk_600SemiBold",
     color: Colors.textMuted,
+  },
+  miniCameraContainer: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    height: 120,
+    borderRadius: 14,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: Colors.primary + "40",
+  },
+  miniCamera: {
+    flex: 1,
+  },
+  miniCameraOverlay: {
+    position: "absolute",
+    top: 8,
+    left: 8,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  miniCameraText: {
+    fontSize: 11,
+    fontFamily: "SpaceGrotesk_500Medium",
+    color: Colors.text,
   },
   messageList: {
     paddingHorizontal: 16,
@@ -541,5 +695,12 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.accent,
     justifyContent: "center",
     alignItems: "center",
+  },
+  recordingLabel: {
+    fontSize: 12,
+    fontFamily: "SpaceGrotesk_500Medium",
+    color: Colors.textSecondary,
+    textAlign: "center",
+    marginTop: 4,
   },
 });

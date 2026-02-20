@@ -1,19 +1,18 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { StyleSheet, View, Text, Pressable, Platform, ActivityIndicator } from "react-native";
+import { StyleSheet, View, Text, Pressable, Platform, ActivityIndicator, Alert } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons, Feather } from "@expo/vector-icons";
 import * as Speech from "expo-speech";
 import * as Haptics from "expo-haptics";
-import Animated, { FadeIn, FadeInDown, FadeInUp, SlideInDown } from "react-native-reanimated";
+import Animated, { FadeIn, FadeInDown, SlideInDown } from "react-native-reanimated";
 import Colors from "@/constants/colors";
 import LanguageToggle from "@/components/LanguageToggle";
 import HandVisualization from "@/components/HandVisualization";
 import { useApp } from "@/contexts/AppContext";
-import { ASL_ALPHABET, COMMON_SIGNS } from "@/lib/grammar";
-
-const SIGN_WORDS = Object.keys(COMMON_SIGNS);
+import { COMMON_SIGNS } from "@/lib/grammar";
+import { getApiUrl } from "@/lib/query-client";
 
 export default function CameraScreen() {
   const insets = useSafeAreaInsets();
@@ -24,44 +23,92 @@ export default function CameraScreen() {
   const [currentSign, setCurrentSign] = useState<string | null>(null);
   const [confidenceLevel, setConfidenceLevel] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const cameraRef = useRef<CameraView>(null);
   const detectionInterval = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isDetectingRef = useRef(false);
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
 
   useEffect(() => {
     return () => {
+      isDetectingRef.current = false;
       if (detectionInterval.current) clearInterval(detectionInterval.current);
       Speech.stop();
     };
   }, []);
 
+  const captureAndRecognize = useCallback(async () => {
+    if (!cameraRef.current || !isDetectingRef.current) return;
+
+    try {
+      setIsProcessing(true);
+      const photo = await cameraRef.current.takePictureAsync({
+        base64: true,
+        quality: 0.3,
+        skipProcessing: true,
+      });
+
+      if (!photo?.base64 || !isDetectingRef.current) {
+        setIsProcessing(false);
+        return;
+      }
+
+      const apiUrl = getApiUrl();
+      const response = await fetch(new URL("/api/recognize-sign", apiUrl).toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image: photo.base64,
+          language,
+        }),
+      });
+
+      if (!response.ok) throw new Error("Recognition failed");
+
+      const data = await response.json();
+
+      if (data.recognized && data.recognized.length > 0 && isDetectingRef.current) {
+        const topSign = data.recognized[0];
+        setCurrentSign(topSign.word);
+        setConfidenceLevel(topSign.confidence);
+        setDetectedSigns((prev) => {
+          if (prev[prev.length - 1] !== topSign.word) {
+            return [...prev, topSign.word].slice(-10);
+          }
+          return prev;
+        });
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+    } catch (error) {
+      console.error("Recognition error:", error);
+    } finally {
+      setIsProcessing(false);
+    }
+  }, [language]);
+
   const startDetection = useCallback(() => {
+    if (Platform.OS === "web") {
+      Alert.alert("Camera Required", "Sign detection requires a device camera. Please use the app on your mobile device.");
+      return;
+    }
+
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     setIsDetecting(true);
+    isDetectingRef.current = true;
     setDetectedSigns([]);
     setCurrentSign(null);
 
+    captureAndRecognize();
     detectionInterval.current = setInterval(() => {
-      const randomIndex = Math.floor(Math.random() * SIGN_WORDS.length);
-      const sign = SIGN_WORDS[randomIndex];
-      const confidence = 70 + Math.floor(Math.random() * 28);
-
-      setCurrentSign(sign);
-      setConfidenceLevel(confidence);
-      setDetectedSigns((prev) => {
-        if (prev[prev.length - 1] !== sign) {
-          return [...prev, sign].slice(-10);
-        }
-        return prev;
-      });
-
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    }, 2000);
-  }, []);
+      captureAndRecognize();
+    }, 3500);
+  }, [captureAndRecognize]);
 
   const stopDetection = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setIsDetecting(false);
+    isDetectingRef.current = false;
     if (detectionInterval.current) {
       clearInterval(detectionInterval.current);
       detectionInterval.current = null;
@@ -115,7 +162,7 @@ export default function CameraScreen() {
           </View>
           <Text style={styles.permissionTitle}>Camera Access Required</Text>
           <Text style={styles.permissionDescription}>
-            SignBridge needs camera access to detect and recognize hand signs in real-time
+            SignBridge needs camera access to detect and recognize hand signs in real-time using AI
           </Text>
           <Pressable
             onPress={requestPermission}
@@ -146,7 +193,7 @@ export default function CameraScreen() {
 
       <View style={styles.cameraSection}>
         {Platform.OS !== "web" ? (
-          <CameraView style={styles.camera} facing="front">
+          <CameraView ref={cameraRef} style={styles.camera} facing="front">
             <View style={styles.cameraOverlay}>
               <View style={[styles.cornerTL, styles.corner]} />
               <View style={[styles.cornerTR, styles.corner]} />
@@ -154,8 +201,10 @@ export default function CameraScreen() {
               <View style={[styles.cornerBR, styles.corner]} />
               {isDetecting && (
                 <Animated.View entering={FadeIn.duration(300)} style={styles.detectionIndicator}>
-                  <View style={styles.detectionDot} />
-                  <Text style={styles.detectionText}>Detecting...</Text>
+                  <View style={[styles.detectionDot, isProcessing && { backgroundColor: Colors.warning }]} />
+                  <Text style={styles.detectionText}>
+                    {isProcessing ? "Analyzing..." : "Detecting..."}
+                  </Text>
                 </Animated.View>
               )}
             </View>
@@ -164,14 +213,8 @@ export default function CameraScreen() {
           <View style={[styles.camera, styles.webCameraPlaceholder]}>
             <HandVisualization isActive={isDetecting} color={language === "ASL" ? Colors.asl : Colors.isl} />
             <Text style={styles.webCameraText}>
-              {isDetecting ? "Simulating sign detection..." : "Camera preview (available on device)"}
+              Camera preview available on device - use Expo Go to scan QR code
             </Text>
-            {isDetecting && (
-              <Animated.View entering={FadeIn.duration(300)} style={styles.detectionIndicator}>
-                <View style={styles.detectionDot} />
-                <Text style={styles.detectionText}>Detecting...</Text>
-              </Animated.View>
-            )}
           </View>
         )}
       </View>
@@ -189,7 +232,7 @@ export default function CameraScreen() {
                   {confidenceLevel}%
                 </Text>
               </View>
-              <Text style={styles.currentSignLabel}>Detected</Text>
+              <Text style={styles.currentSignLabel}>AI Detected</Text>
             </View>
             <Text style={styles.currentSignWord}>{currentSign}</Text>
             {signDescription && (
@@ -233,7 +276,7 @@ export default function CameraScreen() {
             color={isDetecting ? Colors.text : Colors.background}
           />
           <Text style={[styles.detectButtonText, isDetecting && styles.detectButtonTextActive]}>
-            {isDetecting ? "Stop Detection" : "Start Detection"}
+            {isDetecting ? "Stop Detection" : "Start AI Detection"}
           </Text>
         </Pressable>
       </Animated.View>
@@ -284,6 +327,7 @@ const styles = StyleSheet.create({
     fontFamily: "SpaceGrotesk_400Regular",
     color: Colors.textSecondary,
     textAlign: "center",
+    paddingHorizontal: 20,
   },
   cameraOverlay: {
     flex: 1,

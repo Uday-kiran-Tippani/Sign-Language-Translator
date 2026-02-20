@@ -1,5 +1,8 @@
 import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "node:http";
+import { openai, ensureCompatibleFormat } from "./replit_integrations/audio/client";
+import { toFile } from "openai";
+import { Buffer } from "node:buffer";
 
 const STOP_WORDS = new Set([
   "a", "an", "the", "is", "am", "are", "was", "were", "be", "been", "being",
@@ -87,16 +90,6 @@ function transformToSignGrammar(text: string, language: "ASL" | "ISL"): string {
   return filtered.join(" ");
 }
 
-const SIGN_VOCABULARY = [
-  "HELLO", "THANK", "YOU", "I", "PLEASE", "SORRY", "YES", "NO",
-  "HELP", "WANT", "NEED", "GO", "COME", "EAT", "DRINK", "WATER",
-  "FOOD", "HOME", "SCHOOL", "WORK", "FRIEND", "FAMILY", "LOVE",
-  "GOOD", "BAD", "HAPPY", "SAD", "LEARN", "TEACH", "UNDERSTAND",
-  "NAME", "WHAT", "WHERE", "WHEN", "WHY", "HOW", "NOT", "MY", "YOUR",
-  "MORE", "STOP", "WAIT", "SIT", "STAND", "WALK", "RUN", "SLEEP",
-  "THINK", "SEE", "TALK", "LISTEN", "READ", "WRITE", "LIKE",
-];
-
 export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/transform-grammar", (req: Request, res: Response) => {
     const { text, language } = req.body;
@@ -111,24 +104,90 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.json({ original: text, transformed: result, words, language });
   });
 
-  app.post("/api/recognize-sign", (req: Request, res: Response) => {
-    const { language } = req.body;
-    const lang = language || "ASL";
-    const count = 1 + Math.floor(Math.random() * 3);
-    const recognized: Array<{ word: string; confidence: number }> = [];
+  app.post("/api/transcribe", async (req: Request, res: Response) => {
+    try {
+      const { audio } = req.body;
+      if (!audio) {
+        return res.status(400).json({ error: "audio (base64) is required" });
+      }
 
-    for (let i = 0; i < count; i++) {
-      const word = SIGN_VOCABULARY[Math.floor(Math.random() * SIGN_VOCABULARY.length)];
-      const confidence = 70 + Math.floor(Math.random() * 28);
-      recognized.push({ word, confidence });
+      const audioBuffer = Buffer.from(audio, "base64");
+      const { buffer: compatibleBuffer, format } = await ensureCompatibleFormat(audioBuffer);
+      const file = await toFile(compatibleBuffer, `audio.${format}`);
+
+      const response = await openai.audio.transcriptions.create({
+        file,
+        model: "gpt-4o-mini-transcribe",
+        response_format: "json",
+      });
+
+      res.json({ text: response.text });
+    } catch (error: any) {
+      console.error("Transcription error:", error);
+      res.status(500).json({ error: "Failed to transcribe audio", details: error.message });
     }
+  });
 
-    res.json({
-      language: lang,
-      recognized,
-      sentence: recognized.map(r => r.word).join(" "),
-      timestamp: Date.now(),
-    });
+  app.post("/api/recognize-sign", async (req: Request, res: Response) => {
+    try {
+      const { image, language } = req.body;
+      const lang = language || "ASL";
+
+      if (!image) {
+        return res.status(400).json({ error: "image (base64) is required" });
+      }
+
+      const imageData = image.startsWith("data:") ? image : `data:image/jpeg;base64,${image}`;
+
+      const response = await openai.chat.completions.create({
+        model: "gpt-5-nano",
+        max_completion_tokens: 200,
+        messages: [
+          {
+            role: "system",
+            content: `You are a sign language recognition expert. Analyze the image and identify any ${lang} (${lang === "ASL" ? "American Sign Language" : "Indian Sign Language"}) hand signs or gestures being performed. Respond ONLY with a JSON object in this exact format: {"signs": [{"word": "HELLO", "confidence": 85}]}. If no sign is detected or the image is unclear, respond with: {"signs": []}. Only include signs you can identify with reasonable confidence (above 60%). Use uppercase for sign words.`,
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "image_url",
+                image_url: { url: imageData, detail: "low" },
+              },
+              {
+                type: "text",
+                text: `What ${lang} sign language gesture or hand sign is being shown in this image?`,
+              },
+            ],
+          },
+        ],
+      });
+
+      const content = response.choices[0]?.message?.content || '{"signs": []}';
+
+      let parsed;
+      try {
+        const jsonMatch = content.match(/\{[\s\S]*\}/);
+        parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { signs: [] };
+      } catch {
+        parsed = { signs: [] };
+      }
+
+      const recognized = (parsed.signs || []).map((s: any) => ({
+        word: String(s.word || "").toUpperCase(),
+        confidence: Math.min(99, Math.max(50, Number(s.confidence) || 70)),
+      }));
+
+      res.json({
+        language: lang,
+        recognized,
+        sentence: recognized.map((r: any) => r.word).join(" "),
+        timestamp: Date.now(),
+      });
+    } catch (error: any) {
+      console.error("Sign recognition error:", error);
+      res.status(500).json({ error: "Failed to recognize sign", details: error.message });
+    }
   });
 
   app.get("/api/sign-info/:word", (req: Request, res: Response) => {
@@ -156,8 +215,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({
       status: "healthy",
-      version: "1.0.0",
-      features: ["sign-recognition", "grammar-transformation", "sign-info"],
+      version: "2.0.0",
+      features: ["sign-recognition-ai", "speech-transcription", "grammar-transformation", "sign-info"],
       supportedLanguages: ["ASL", "ISL"],
     });
   });
@@ -165,3 +224,4 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
   return httpServer;
 }
+

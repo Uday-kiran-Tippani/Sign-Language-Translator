@@ -1,25 +1,29 @@
-import { useState, useCallback, useRef } from "react";
-import { StyleSheet, View, Text, Pressable, Platform, TextInput, FlatList } from "react-native";
+import { useState, useCallback, useRef, useEffect } from "react";
+import { StyleSheet, View, Text, Pressable, Platform, TextInput, FlatList, Alert } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons, Feather, MaterialCommunityIcons } from "@expo/vector-icons";
+import { Audio } from "expo-av";
 import * as Haptics from "expo-haptics";
 import Animated, { FadeInDown, FadeInUp } from "react-native-reanimated";
+import * as FileSystem from "expo-file-system";
 import Colors from "@/constants/colors";
 import LanguageToggle from "@/components/LanguageToggle";
 import WaveformAnimation from "@/components/WaveformAnimation";
 import SignCard from "@/components/SignCard";
 import { useApp } from "@/contexts/AppContext";
 import { transformToSignGrammar, getSignWords } from "@/lib/grammar";
+import { getApiUrl } from "@/lib/query-client";
 
 export default function VoiceScreen() {
   const insets = useSafeAreaInsets();
   const { language, addConversationEntry } = useApp();
   const [inputText, setInputText] = useState("");
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [signOutput, setSignOutput] = useState<string[]>([]);
   const [signGrammar, setSignGrammar] = useState("");
-  const listenTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordingRef = useRef<Audio.Recording | null>(null);
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
 
@@ -33,6 +37,14 @@ export default function VoiceScreen() {
     "How are you today",
     "Please help me understand",
   ];
+
+  useEffect(() => {
+    return () => {
+      if (recordingRef.current) {
+        recordingRef.current.stopAndUnloadAsync().catch(() => {});
+      }
+    };
+  }, []);
 
   const processText = useCallback((text: string) => {
     if (!text.trim()) return;
@@ -53,28 +65,92 @@ export default function VoiceScreen() {
     });
   }, [language, addConversationEntry]);
 
-  const simulateVoiceInput = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setIsListening(true);
-    setSignOutput([]);
-    setSignGrammar("");
+  const startRecording = useCallback(async () => {
+    try {
+      const { status } = await Audio.requestPermissionsAsync();
+      if (status !== "granted") {
+        Alert.alert("Permission Required", "Microphone access is needed to record speech.");
+        return;
+      }
 
-    listenTimeout.current = setTimeout(() => {
-      const randomPhrase = SAMPLE_PHRASES[Math.floor(Math.random() * SAMPLE_PHRASES.length)];
-      setInputText(randomPhrase);
-      setIsListening(false);
-      processText(randomPhrase);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    }, 2500);
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+      });
+
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+
+      recordingRef.current = recording;
+      setIsListening(true);
+      setSignOutput([]);
+      setSignGrammar("");
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    } catch (error) {
+      console.error("Failed to start recording:", error);
+      Alert.alert("Recording Error", "Could not start recording. Please try again.");
+    }
+  }, []);
+
+  const stopRecording = useCallback(async () => {
+    if (!recordingRef.current) return;
+
+    setIsListening(false);
+    setIsTranscribing(true);
+
+    try {
+      await recordingRef.current.stopAndUnloadAsync();
+      const uri = recordingRef.current.getURI();
+      recordingRef.current = null;
+
+      if (!uri) {
+        setIsTranscribing(false);
+        return;
+      }
+
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
+
+      const base64Audio = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      const apiUrl = getApiUrl();
+      const response = await fetch(new URL("/api/transcribe", apiUrl).toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audio: base64Audio }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Transcription failed");
+      }
+
+      const data = await response.json();
+      const transcribedText = data.text || "";
+
+      if (transcribedText.trim()) {
+        setInputText(transcribedText);
+        processText(transcribedText);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else {
+        Alert.alert("No Speech Detected", "Could not detect any speech. Please try again.");
+      }
+    } catch (error) {
+      console.error("Transcription error:", error);
+      Alert.alert("Transcription Error", "Failed to transcribe audio. Please try again.");
+    } finally {
+      setIsTranscribing(false);
+    }
   }, [processText]);
 
-  const stopListening = useCallback(() => {
-    if (listenTimeout.current) {
-      clearTimeout(listenTimeout.current);
-      listenTimeout.current = null;
+  const handleMicPress = useCallback(() => {
+    if (isListening) {
+      stopRecording();
+    } else {
+      startRecording();
     }
-    setIsListening(false);
-  }, []);
+  }, [isListening, startRecording, stopRecording]);
 
   const handleSubmitText = useCallback(() => {
     processText(inputText);
@@ -123,21 +199,23 @@ export default function VoiceScreen() {
         <View style={styles.micSection}>
           <WaveformAnimation isActive={isListening} color={Colors.accent} barCount={20} />
           <Pressable
-            onPress={isListening ? stopListening : simulateVoiceInput}
+            onPress={handleMicPress}
+            disabled={isTranscribing}
             style={({ pressed }) => [
               styles.micButton,
               isListening && styles.micButtonActive,
+              isTranscribing && styles.micButtonTranscribing,
               pressed && { opacity: 0.85, transform: [{ scale: 0.95 }] },
             ]}
           >
             <Ionicons
-              name={isListening ? "stop" : "mic"}
+              name={isTranscribing ? "hourglass" : isListening ? "stop" : "mic"}
               size={32}
-              color={isListening ? Colors.text : Colors.background}
+              color={isListening || isTranscribing ? Colors.text : Colors.background}
             />
           </Pressable>
           <Text style={styles.micLabel}>
-            {isListening ? "Listening..." : "Tap to speak"}
+            {isTranscribing ? "Transcribing..." : isListening ? "Recording... Tap to stop" : "Tap to speak"}
           </Text>
         </View>
       </View>
@@ -168,14 +246,14 @@ export default function VoiceScreen() {
         contentContainerStyle={[styles.signList, { paddingBottom: bottomPad + 20 }]}
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
-          !isListening ? (
+          !isListening && !isTranscribing ? (
             <Animated.View entering={FadeInUp.duration(500)} style={styles.emptyState}>
               <View style={styles.emptyIconContainer}>
                 <MaterialCommunityIcons name="hand-wave" size={40} color={Colors.accent} />
               </View>
               <Text style={styles.emptyTitle}>Enter text or speak</Text>
               <Text style={styles.emptyDescription}>
-                Type a sentence or tap the microphone to see the sign language translation
+                Type a sentence or tap the microphone to record your voice for real-time transcription
               </Text>
 
               <Text style={styles.suggestionsTitle}>Try these phrases:</Text>
@@ -271,6 +349,10 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.error,
     shadowColor: Colors.error,
   },
+  micButtonTranscribing: {
+    backgroundColor: Colors.textMuted,
+    shadowColor: Colors.textMuted,
+  },
   micLabel: {
     fontSize: 13,
     fontFamily: "SpaceGrotesk_500Medium",
@@ -284,7 +366,7 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1,
     borderColor: Colors.border,
-    position: "relative",
+    position: "relative" as const,
   },
   grammarHeader: {
     gap: 10,
@@ -294,7 +376,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: "SpaceGrotesk_500Medium",
     color: Colors.textMuted,
-    textTransform: "uppercase",
+    textTransform: "uppercase" as const,
     letterSpacing: 0.5,
     marginBottom: 2,
   },
@@ -310,7 +392,7 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
   },
   clearBtn: {
-    position: "absolute",
+    position: "absolute" as const,
     top: 10,
     right: 10,
     width: 28,

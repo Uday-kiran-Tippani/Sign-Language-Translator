@@ -1,0 +1,230 @@
+PROJECT TITLE: AI-Based Two-Way Multi-Country Sign Language Communication App (Mobile Ready Production App)
+
+I want you to build a real, fully functional AI-powered two-way sign language communication mobile application. This must NOT be a demo or dummy UI. It must include working machine learning models and real sign recognition functionality.
+
+The application must be production-ready and runnable on Android mobile devices.
+
+🔥 CORE REQUIREMENTS
+
+Build a complete system that supports:
+
+Sign Language → Text + Voice
+
+Voice → Sign Language Animation
+
+Support for TWO sign languages:
+
+American Sign Language (ASL)
+
+Indian Sign Language (ISL)
+
+The app must allow users to switch between ASL and ISL dynamically.
+
+🏗️ TECH STACK (MANDATORY)
+
+Frontend:
+
+React Native with Expo
+
+Clean, interactive, accessible UI
+
+Real-time camera feed
+
+Language switch toggle
+
+Conversation mode UI
+
+Backend:
+
+Python
+
+FastAPI
+
+TensorFlow or PyTorch
+
+MediaPipe for hand landmark detection
+
+OpenCV for preprocessing
+
+On-device optimization:
+
+TensorFlow Lite or ONNX for mobile inference
+
+Speech:
+
+OpenAI Whisper OR Vosk for speech-to-text
+
+Text-to-Speech integration
+
+Do NOT build a web-only project. It must be a mobile-ready architecture.
+
+🤖 MACHINE LEARNING REQUIREMENTS
+
+You must implement:
+
+Hand Detection:
+
+MediaPipe Hands (21 landmark extraction)
+
+Sign Recognition Model:
+
+CNN + LSTM architecture for dynamic gesture recognition
+OR
+
+Transformer-based sequence model
+
+Separate Models:
+
+ASL model
+
+ISL model
+
+Models must NOT be fake. Use:
+
+Public pretrained ASL datasets
+
+Public ISL datasets
+
+Kaggle or open research datasets
+
+Train or fine-tune pretrained models.
+
+Save:
+
+asl_model.h5 (or .pt)
+
+isl_model.h5 (or .pt)
+
+Switch model dynamically based on selected language.
+
+🔁 TWO-WAY SYSTEM FLOW
+
+SIGN → TEXT FLOW:
+Camera → MediaPipe → Landmark Extraction → ML Model → Text Output → Text-to-Speech
+
+VOICE → SIGN FLOW:
+Microphone → Speech-to-Text → Grammar Transformation → Sign Animation Output
+
+🧠 NLP REQUIREMENT
+
+Implement grammar transformation logic:
+
+Example:
+English: "I am going to school"
+ASL format: "I GO SCHOOL"
+
+Include basic NLP rules or lightweight transformer model for grammar restructuring.
+
+🎬 SIGN DISPLAY
+
+Do NOT use static images.
+
+Use either:
+
+3D animated avatar (preferred using Three.js or Unity WebGL integration)
+OR
+
+Pre-recorded structured sign video library organized per language
+
+Organize sign assets as:
+assets/
+ASL/
+ISL/
+
+📱 UI REQUIREMENTS
+
+The UI must include:
+
+Language selector (ASL / ISL)
+
+Live camera screen
+
+Real-time prediction display
+
+Conversation mode split-screen
+
+Voice input button
+
+Sign output display
+
+Clean modern UI
+
+Accessibility-friendly design
+
+It must look like a real product, not a student UI.
+
+📂 PROJECT STRUCTURE REQUIREMENT
+
+After building the application, generate a COMPLETE README.md that explains:
+
+Folder Structure
+
+Frontend architecture
+
+Backend architecture
+
+ML model architecture
+
+Algorithms used
+
+Dataset sources with links
+
+How pretrained models were integrated
+
+How MediaPipe connects to the ML model
+
+How frontend connects to backend
+
+How mobile optimization was done
+
+Methodology used
+
+Future improvements
+
+Explain:
+
+Why CNN + LSTM was used
+
+Why MediaPipe was chosen
+
+How ASL and ISL differ
+
+How grammar transformation is handled
+
+⚠️ STRICT RULES
+
+Do NOT create dummy prediction functions.
+
+Do NOT return hardcoded text.
+
+Do NOT create placeholder ML code.
+
+Implement actual working ML pipeline.
+
+The app must run on Android device.
+
+Ensure API endpoints are real.
+
+Use real model loading.
+
+Provide installation and running instructions.
+
+📦 FINAL OUTPUT
+
+Deliver:
+
+Full working project code
+
+Frontend folder
+
+Backend folder
+
+Trained model files
+
+Assets folder
+
+README.md with detailed documentation
+
+Instructions to build APK
+
+Build this as a real-world social impact product, not as a classroom mockup.

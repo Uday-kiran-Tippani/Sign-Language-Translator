@@ -109,8 +109,6 @@ export default function VoiceScreen() {
         return;
       }
 
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
-
       const base64Audio = await FileSystem.readAsStringAsync(uri, {
         encoding: FileSystem.EncodingType.Base64,
       });
@@ -136,9 +134,12 @@ export default function VoiceScreen() {
       } else {
         Alert.alert("No Speech Detected", "Could not detect any speech. Please try again.");
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Transcription error:", error);
-      Alert.alert("Transcription Error", "Failed to transcribe audio. Please try again.");
+      Alert.alert(
+        "Transcription Error", 
+        error?.message || "Failed to transcribe audio. Please check your internet connection or backend configuration."
+      );
     } finally {
       setIsTranscribing(false);
     }

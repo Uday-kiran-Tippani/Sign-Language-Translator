@@ -74,6 +74,10 @@ export default function CameraScreen() {
         setConfidenceLevel(topSign.confidence);
         setDetectedSigns((prev) => {
           if (prev[prev.length - 1] !== topSign.word) {
+            Speech.speak(topSign.word.toLowerCase(), {
+              rate: 0.8,
+              language: "en-US",
+            });
             return [...prev, topSign.word].slice(-10);
           }
           return prev;
@@ -102,7 +106,7 @@ export default function CameraScreen() {
     captureAndRecognize();
     detectionInterval.current = setInterval(() => {
       captureAndRecognize();
-    }, 3500);
+    }, 1500);
   }, [captureAndRecognize]);
 
   const stopDetection = useCallback(() => {
@@ -193,7 +197,7 @@ export default function CameraScreen() {
 
       <View style={styles.cameraSection}>
         {Platform.OS !== "web" ? (
-          <CameraView ref={cameraRef} style={styles.camera} facing="front">
+          <CameraView ref={cameraRef} style={styles.camera} facing="back">
             <View style={styles.cameraOverlay}>
               <View style={[styles.cornerTL, styles.corner]} />
               <View style={[styles.cornerTR, styles.corner]} />

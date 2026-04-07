@@ -43,6 +43,12 @@
         {
           "cameraPermission": "Allow SignBridge to access your camera for sign language recognition"
         }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Allow SignBridge to access your microphone for voice to sign translation."
+        }
       ]
     ],
     "experiments": {
